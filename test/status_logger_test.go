@@ -1,9 +1,12 @@
 package test
 
 import (
-	ps "github.com/go-yaaf/yaaf-common-pubsub/gpubsub"
+	"context"
+
 	"github.com/go-yaaf/yaaf-common/logger"
 	"github.com/go-yaaf/yaaf-common/messaging"
+
+	ps "github.com/go-yaaf/yaaf-common-pubsub/gpubsub"
 )
 
 type StatusLogger struct {
@@ -36,10 +39,10 @@ func (p *StatusLogger) Start() {
 		logger.Error("error starting StatusLogger: %s", err.Error())
 		p.error = err
 	} else {
-		if subscriber, er := mq.Subscribe(p.name, NewStatusMessage, p.processMessage, p.topic); er != nil {
+		if subscriber, er := mq.Subscribe(context.Background(), p.name, NewStatusMessage, p.processMessage, p.topic); er != nil {
 			logger.Error("error: %s", er.Error())
 		} else {
-			logger.Info("StatusAggregator Subscriber: %s", subscriber)
+			logger.Info("StatusLogger Subscriber: %s", subscriber)
 		}
 	}
 }
@@ -51,7 +54,10 @@ func (p *StatusLogger) GetError() error {
 
 // This consumer just print the message to the console
 func (p *StatusLogger) processMessage(message messaging.IMessage) bool {
-	sm := message.(*StatusMessage)
+	sm, ok := message.(*StatusMessage)
+	if !ok || sm.Status == nil {
+		return true
+	}
 	logger.Debug("[%s] %s --> %s", p.name, message.SessionId(), sm.Status.NAME())
 	return true
 }

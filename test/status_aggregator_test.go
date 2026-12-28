@@ -1,11 +1,14 @@
 package test
 
 import (
-	ps "github.com/go-yaaf/yaaf-common-pubsub/gpubsub"
-	"github.com/go-yaaf/yaaf-common/logger"
-	"github.com/go-yaaf/yaaf-common/messaging"
+	"context"
 	"sync"
 	"time"
+
+	"github.com/go-yaaf/yaaf-common/logger"
+	"github.com/go-yaaf/yaaf-common/messaging"
+
+	ps "github.com/go-yaaf/yaaf-common-pubsub/gpubsub"
 )
 
 type StatusAggregator struct {
@@ -63,23 +66,31 @@ func (p *StatusAggregator) GetError() error {
 
 // Start the consumer
 func (p *StatusAggregator) Start(wg *sync.WaitGroup) {
-	if mq, err := ps.NewPubSubMessageBus(p.uri); err != nil {
+	mq, err := ps.NewPubSubMessageBus(p.uri)
+	if err != nil {
 		p.error = err
-	} else {
-		if subscriber, er := mq.Subscribe("StatusAggregator", NewStatusMessage, p.processMessage, p.topic); er != nil {
-			logger.Error("StatusAggregator:Start error: %s", er.Error())
-		} else {
-			logger.Info("StatusAggregator:Start success Subscriber: %s", subscriber)
+		if wg != nil {
+			wg.Done()
 		}
-		go p.run(wg)
+		return
 	}
+	if subscriber, er := mq.Subscribe(context.Background(), "StatusAggregator", NewStatusMessage, p.processMessage, p.topic); er != nil {
+		p.error = er
+		logger.Error("StatusAggregator:Start error: %s", er.Error())
+	} else {
+		logger.Info("StatusAggregator:Start success Subscriber: %s", subscriber)
+	}
+	go p.run(wg, mq)
 }
 
 // This consumer aggregate average data for the provided time window
 func (p *StatusAggregator) processMessage(message messaging.IMessage) bool {
-	p.locker.Lock()
-	sm := message.(*StatusMessage)
+	sm, ok := message.(*StatusMessage)
+	if !ok || sm.Status == nil {
+		return true
+	}
 
+	p.locker.Lock()
 	if p.status == nil {
 		p.status = &Status{
 			CPU: sm.Status.CPU,
@@ -102,7 +113,7 @@ func (p *StatusAggregator) processMessage(message messaging.IMessage) bool {
 // Send aggregated status to the log
 func (p *StatusAggregator) logAggregatedStatus() {
 	p.locker.Lock()
-	if p.status != nil {
+	if p.status != nil && p.count > 0 {
 		// Calculate average
 		p.status.CPU = p.status.CPU / p.count
 		p.status.RAM = p.status.RAM / p.count
@@ -114,18 +125,22 @@ func (p *StatusAggregator) logAggregatedStatus() {
 }
 
 // Run starts the time window collector
-func (p *StatusAggregator) run(wg *sync.WaitGroup) {
+func (p *StatusAggregator) run(wg *sync.WaitGroup, mq messaging.IMessageBus) {
+	defer mq.Close()
+	if wg != nil {
+		defer wg.Done()
+	}
 
-	// Run publisher until timeout and push status message every time interval
-	after := time.After(p.duration)
+	ticker := time.NewTicker(p.interval)
+	defer ticker.Stop()
+	timer := time.NewTimer(p.duration)
+	defer timer.Stop()
+
 	for {
 		select {
-		case _ = <-time.Tick(p.interval):
+		case <-ticker.C:
 			p.logAggregatedStatus()
-		case <-after:
-			if wg != nil {
-				wg.Done()
-			}
+		case <-timer.C:
 			return
 		}
 	}

@@ -1,19 +1,20 @@
 package test
 
 import (
+	"context"
 	"fmt"
-	"github.com/go-yaaf/yaaf-common/logger"
-	"github.com/go-yaaf/yaaf-common/utils"
-	"github.com/stretchr/testify/assert"
 	"os"
 	"sync"
 	"testing"
 	"time"
 
-	facilities "github.com/go-yaaf/yaaf-common-pubsub/gpubsub"
-
+	"github.com/go-yaaf/yaaf-common/logger"
 	"github.com/go-yaaf/yaaf-common/messaging"
+	"github.com/go-yaaf/yaaf-common/utils"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/suite"
+
+	facilities "github.com/go-yaaf/yaaf-common-pubsub/gpubsub"
 )
 
 const (
@@ -50,22 +51,25 @@ func (s *PubSubTestSuite) SetupSuite() {
 
 // TearDownSuite will be run once at the end of the testing suite, after all tests have been run
 func (s *PubSubTestSuite) TearDownSuite() {
+	if s.mq != nil {
+		assert.NoError(s.T(), s.mq.Close())
+	}
 	err := utils.DockerUtils().StopContainer(containerName)
 	assert.Nil(s.T(), err)
 }
 
-// createSUT creates the system-under-test which is postgresql implementation of IDatabase
+// createSUT creates the system-under-test which is Pub/Sub implementation of IMessageBus
 func (s *PubSubTestSuite) createSUT() messaging.IMessageBus {
 
 	uri := fmt.Sprintf("pubsub://%s", "pulseiot")
 	sut, err := facilities.NewPubSubMessageBus(uri)
 	if err != nil {
-		panic(any(err))
+		panic(err)
 	}
 
-	if er := sut.Ping(5, 5); er != nil {
-		fmt.Println("error pinging database")
-		panic(any(er))
+	if er := sut.Ping(context.Background(), 5, 5); er != nil {
+		fmt.Println("error pinging pubsub")
+		panic(er)
 	}
 
 	return sut
@@ -80,7 +84,7 @@ func (s *PubSubTestSuite) TestLocalPubSub() {
 	wg.Add(1)
 
 	// Create subscriber
-	if subscriber, err := s.mq.Subscribe("my_subscriber", NewStatusMessage, s.processMessage, "status"); err != nil {
+	if subscriber, err := s.mq.Subscribe(context.Background(), "my_subscriber", NewStatusMessage, s.processMessage, "status"); err != nil {
 		logger.Error("error: %s", err.Error())
 	} else {
 		logger.Info("subscriber: %s was created", subscriber)
@@ -102,15 +106,16 @@ func (s *PubSubTestSuite) processMessage(message messaging.IMessage) bool {
 // Use consumer -> reader pattern to read messages
 func (s *PubSubTestSuite) reader() {
 
-	consumer, err := s.mq.CreateConsumer("status_reader", NewStatusMessage, "status")
+	consumer, err := s.mq.CreateConsumer(context.Background(), "status_reader", NewStatusMessage, "status")
 	if err != nil {
 		logger.Error("error: %s", err.Error())
-	} else {
-		logger.Info("Starting consumer: status_reader")
+		return
 	}
+	defer consumer.Close()
+	logger.Info("Starting consumer: status_reader")
 
 	for {
-		if msg, er := consumer.Read(time.Second * 5); er != nil {
+		if msg, er := consumer.Read(context.Background(), time.Second*5); er != nil {
 			logger.Error("error: %s", er.Error())
 		} else {
 			logger.Info("[reader] --> message: %s received", msg.SessionId())

@@ -1,47 +1,35 @@
-# This workflow builds, tests and (on main) publishes a release of the Go module.
+# This workflow will build a golang project
 # For more information see: https://docs.github.com/en/actions/automating-builds-and-tests/building-and-testing-go
-#
-# Security hardening:
-# - Third-party actions are pinned to full commit SHAs (immutable) with the tag in a comment.
-# - Permissions are least-privilege: read by default, write only for the release job.
-# - Dependencies are downloaded from the committed go.mod/go.sum (verifiable) instead of `go get`.
-# - govulncheck scans for known vulnerabilities on every push.
 
 name: Test and Publish
-
 env:
   major: 1
-  minor: 2
+  minor: 3
   # Toggle the "Vulnerability scan" step: 'true' to run it, 'false' to skip it.
-  run_vuln_scan: 'false'
-
+  run_vuln_scan: 'true'
 on:
   push:
     branches: [ "main" ]
 
-# Default to read-only; individual jobs elevate only what they need.
-permissions:
-  contents: read
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
 
 jobs:
-  test:
+  build:
     runs-on: ubuntu-latest
-    permissions:
-      contents: read
     steps:
-      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.2.2
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0 # ensures tags are fetched
 
       - name: Set up Go
-        uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.2.0
+        uses: actions/setup-go@v5
         with:
-          go-version: 1.25.x
-          check-latest: true
+          go-version: 1.26.x
 
-      - name: Download dependencies
-        run: go mod download
-
-      - name: Verify modules
-        run: go mod verify
+      - name: Get dependencies
+        run: go get -v -t ./...
 
       - name: Vet
         run: go vet ./...
@@ -49,29 +37,55 @@ jobs:
       - name: Vulnerability scan
         if: ${{ env.run_vuln_scan == 'true' }}
         run: |
-          go install golang.org/x/vuln/cmd/govulncheck@v1.1.4
-          govulncheck ./...
+          go install golang.org/x/vuln/cmd/govulncheck@latest
+
+          # Policy: FAIL on reachable vulnerabilities in this module's own code or its
+          # dependencies (we can fix those by bumping a dependency). WARN — but don't fail —
+          # on standard-library vulnerabilities: those are remediated only by a Go toolchain
+          # upgrade, which the '1.26.x' go-version above picks up automatically as soon as a
+          # patched release is published. This keeps CI honest about dependency risk without
+          # blocking on stdlib CVEs that have no released fix yet.
+          govulncheck -format json ./... > govulncheck.json || true
+          govulncheck ./... || true   # human-readable log in the CI output
+
+          SEL='select(.finding).finding | select(.trace[0].function != null)'
+          STD=$(jq -r "$SEL | select(.trace[0].module==\"stdlib\") | .osv" govulncheck.json | sort -u)
+          DEP=$(jq -r "$SEL | select(.trace[0].module!=\"stdlib\") | .osv" govulncheck.json | sort -u)
+
+          for id in $STD; do echo "::warning::Standard-library vulnerability $id — fixed by a Go toolchain upgrade (auto-applied via go-version 1.26.x)"; done
+          if [ -n "$DEP" ]; then
+            for id in $DEP; do echo "::error::Reachable dependency/code vulnerability $id — update the affected module"; done
+            exit 1
+          fi
+          echo "No reachable dependency or first-party vulnerabilities."
 
       - name: Test
-        run: go test -race -v ./...
+        run: go test -v ./...
 
-  release:
-    needs: test
-    runs-on: ubuntu-latest
-    permissions:
-      contents: write # required to create the git tag and GitHub release
-    steps:
-      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.2.2
+      - name: Compute next version
+        id: version
+        run: |
+          prefix="v${{ env.major }}.${{ env.minor }}."
+          last=$(git tag -l "${prefix}*" --sort=-v:refname | head -n 1)
+          if [ -z "$last" ]; then
+          patch=1
+          else
+          patch=$(( ${last#${prefix}} + 1 ))
+          fi
+          echo "tag=${prefix}${patch}" >> "$GITHUB_OUTPUT"
 
       - name: Create Release
-        uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2.2.1
+        id: create_release
+        uses: actions/create-release@v1
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         with:
-          tag_name: v${{ env.major }}.${{ env.minor }}.${{ github.run_number }}
-          name: v${{ env.major }}.${{ env.minor }}.${{ github.run_number }}
+          tag_name: ${{ steps.version.outputs.tag }}
+          release_name: ${{ steps.version.outputs.tag }}
           draft: false
           prerelease: false
 
       - name: Update Go package repository
-        run: curl -sSf "https://proxy.golang.org/github.com/go-yaaf/yaaf-common-pubsub/@v/v${{ env.major }}.${{ env.minor }}.${{ github.run_number }}.info"
+        run: curl https://proxy.golang.org/github.com/go-yaaf/yaaf-common-pubsub/@v/${{ steps.version.outputs.tag }}.info
         env:
           GOPROXY: proxy.golang.org

@@ -1,6 +1,8 @@
 package main
 
 import (
+	"context"
+
 	"github.com/go-yaaf/yaaf-common/logger"
 	"github.com/go-yaaf/yaaf-common/messaging"
 )
@@ -31,7 +33,7 @@ func (p *StatusLogger) Topic(topic string) *StatusLogger {
 
 // Start the logger
 func (p *StatusLogger) Start() {
-	if subscriber, err := p.mq.Subscribe("status-logger", NewStatusMessage, p.processMessage, p.topic); err != nil {
+	if subscriber, err := p.mq.Subscribe(context.Background(), "status-logger", NewStatusMessage, p.processMessage, p.topic); err != nil {
 		p.error = err
 	} else {
 		logger.Info("subscriber: %s is running", subscriber)
@@ -45,7 +47,10 @@ func (p *StatusLogger) GetError() error {
 
 // This consumer just print the message to the console
 func (p *StatusLogger) processMessage(message messaging.IMessage) bool {
-	sm := message.(*StatusMessage)
+	sm, ok := message.(*StatusMessage)
+	if !ok || sm.Status == nil {
+		return true
+	}
 	logger.Debug("[%s] %s", p.name, sm.Status.NAME())
 	return false
 }

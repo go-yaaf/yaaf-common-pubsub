@@ -64,16 +64,12 @@ func TestIsJsonString(t *testing.T) {
 
 // Check if the byte array representing a JSON string
 func isJsonString(bytes []byte) bool {
-
-	s := string(bytes[0:1])
-	e := string(bytes[len(bytes)-1:])
-	fmt.Println(s, e, len(bytes))
-
-	if string(bytes[0:1]) == "{" && string(bytes[len(bytes)-1:]) == "}" {
-		return true
+	if len(bytes) < 2 {
+		return false
 	}
-	if string(bytes[0:1]) == "[" && string(bytes[len(bytes)-1:]) == "]" {
-		return true
-	}
-	return false
+	s := bytes[0]
+	e := bytes[len(bytes)-1]
+	fmt.Println(string(s), string(e), len(bytes))
+
+	return (s == '{' && e == '}') || (s == '[' && e == ']')
 }

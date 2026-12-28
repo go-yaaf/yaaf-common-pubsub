@@ -1,11 +1,13 @@
 package main
 
 import (
-	"github.com/go-yaaf/yaaf-common/messaging"
-	_ "github.com/go-yaaf/yaaf-common/messaging"
-	"math/rand"
+	"context"
+	"math/rand/v2"
 	"sync"
 	"time"
+
+	"github.com/go-yaaf/yaaf-common/logger"
+	"github.com/go-yaaf/yaaf-common/messaging"
 )
 
 type StatusPublisher struct {
@@ -58,24 +60,25 @@ func (p *StatusPublisher) GetError() error {
 
 // Run starts the publisher
 func (p *StatusPublisher) run(wg *sync.WaitGroup) {
+	if wg != nil {
+		defer wg.Done()
+	}
 
-	rand.NewSource(time.Now().UnixNano())
+	ticker := time.NewTicker(p.interval)
+	defer ticker.Stop()
+	timer := time.NewTimer(p.duration)
+	defer timer.Stop()
 
-	// Run publisher until timeout and push status message every time interval
-	after := time.After(p.duration)
 	for {
 		select {
-		case _ = <-time.Tick(p.interval):
-			cpu := rand.Intn(100)
-			ram := rand.Intn(100)
+		case <-ticker.C:
+			cpu := rand.IntN(100)
+			ram := rand.IntN(100)
 			message := newStatusMessage(p.topic, NewStatus1(cpu, ram).(*Status))
-			if err := p.mq.Publish(message); err != nil {
-				break
+			if err := p.mq.Publish(context.Background(), message); err != nil {
+				logger.Error("error publishing message: %s", err.Error())
 			}
-		case <-after:
-			if wg != nil {
-				wg.Done()
-			}
+		case <-timer.C:
 			return
 		}
 	}

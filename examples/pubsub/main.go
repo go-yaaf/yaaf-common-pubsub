@@ -1,11 +1,14 @@
 package main
 
 import (
-	ps "github.com/go-yaaf/yaaf-common-pubsub/gpubsub"
-	"github.com/go-yaaf/yaaf-common/logger"
+	"context"
 	"os"
 	"sync"
 	"time"
+
+	"github.com/go-yaaf/yaaf-common/logger"
+
+	ps "github.com/go-yaaf/yaaf-common-pubsub/gpubsub"
 )
 
 const (
@@ -29,8 +32,10 @@ func main() {
 		logger.Error("could not create message bus instance: %s", err.Error())
 		return
 	}
-	// Try to connect to the Redis instance
-	err = bus.Ping(3, 1)
+	defer bus.Close()
+
+	// Verify connectivity to the Pub/Sub emulator
+	err = bus.Ping(context.Background(), 3, 1)
 	if err != nil {
 		logger.Error("could not connect to the pubsub message bus, make sure the PubSub emulator instance is running: %s", err.Error())
 		return
